@@ -17,7 +17,7 @@ import importlib
 import sys
 
 _workspace_pkg = importlib.import_module("flowfoundry.workspace")
-sys.modules[__name__] = _workspace_pkg
+__version__ = _workspace_pkg.__version__
 
 _CANONICAL_MODULES = {
     "auto_name": "flowfoundry.workspace.lifecycle.auto_name",
@@ -25,7 +25,6 @@ _CANONICAL_MODULES = {
     "cli": "flowfoundry.workspace.cli",
     "finalize": "flowfoundry.workspace.sessions.finalize",
     "git_manager": "flowfoundry.workspace.lifecycle.git_manager",
-    "hook_entry": "flowfoundry.workspace.sessions.hook_entry",
     "hooks": "flowfoundry.workspace.sessions.hooks",
     "launcher": "flowfoundry.workspace.lifecycle.launcher",
     "maintain": "flowfoundry.workspace.maintenance.projects",
@@ -41,4 +40,12 @@ _CANONICAL_MODULES = {
 for _legacy_name, _canonical_name in _CANONICAL_MODULES.items():
     _module = importlib.import_module(_canonical_name)
     sys.modules[f"ai_project_manager.{_legacy_name}"] = _module
-    setattr(_workspace_pkg, _legacy_name, _module)
+    globals()[_legacy_name] = _module
+
+
+def __getattr__(name):
+    # Keep the executable wrapper out of sys.modules until explicitly imported;
+    # runpy must discover its own loader for the historical module name.
+    if name == "hook_entry":
+        return importlib.import_module(f"{__name__}.hook_entry")
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

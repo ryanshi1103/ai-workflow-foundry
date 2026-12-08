@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
@@ -9,10 +10,21 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .analytics import analyze_history
+from ..orchestration.commander import load_team_state, team_view
+from ..providers.routes import (
+    default_route_catalog,
+    overlay_compatibility_routes,
+    overlay_qwen_verification,
+    route_inventory,
+)
 from .collectors.claude import collect_claude
+from .collectors.codebuddy import collect_codebuddy
 from .collectors.codex import collect_codex
+from .collectors.deepseek import collect_deepseek
+from .collectors.doubao import collect_doubao
 from .collectors.grok import collect_grok
 from .collectors.live_work import collect_live_work
+from .collectors.muse import collect_muse
 from .collectors.radar import collect_radar
 
 try:
@@ -24,6 +36,15 @@ from .redact import redact_value
 from .history import HistoryStore, default_history_path
 
 QUOTA_MAX_AGE = timedelta(minutes=15)
+
+
+def _qwen_verification(root: Path) -> dict[str, Any] | None:
+    path = root / ".ai-session" / "qwen-route-verification.json"
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return None
+    return payload if isinstance(payload, dict) else None
 
 
 def _card(observation: Observation) -> dict[str, Any]:
@@ -83,6 +104,12 @@ def collect_snapshot(
             "anthropic",
             "claude.statusline.rate_limits",
         ),
+        "deepseek": (
+            lambda: hooks.get("deepseek", collect_deepseek)(now=moment, home=home_dir),
+            Kind.QUOTA.value,
+            "deepseek",
+            "deepseek.compatible-profile.local",
+        ),
         "grok": (
             lambda: hooks.get("grok", collect_grok)(now=moment, home=home_dir),
             Kind.QUOTA.value,
@@ -103,6 +130,24 @@ def collect_snapshot(
             "google",
             "gemini.cli.capability",
         ),
+        "muse": (
+            lambda: hooks.get("muse", collect_muse)(now=moment, home=home_dir),
+            Kind.HEALTH.value,
+            "muse",
+            "muse.cli.local",
+        ),
+        "codebuddy": (
+            lambda: hooks.get("codebuddy", collect_codebuddy)(now=moment, home=home_dir),
+            Kind.HEALTH.value,
+            "codebuddy",
+            "codebuddy.cli.local",
+        ),
+        "doubao": (
+            lambda: hooks.get("doubao", collect_doubao)(now=moment, home=home_dir),
+            Kind.HEALTH.value,
+            "doubao",
+            "doubao.ark.coding-plan",
+        ),
         "live_work": (
             lambda: hooks.get("live_work", collect_live_work)(now=moment, root=root),
             Kind.WORK.value,
@@ -117,7 +162,7 @@ def collect_snapshot(
         ),
     }
     results: dict[str, Any] = {}
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    with ThreadPoolExecutor(max_workers=10) as pool:
         futures = {
             name: pool.submit(_safe, name, spec[0], spec[1], spec[2], spec[3])
             for name, spec in jobs.items()
@@ -126,8 +171,12 @@ def collect_snapshot(
             results[name] = future.result()
     codex = results["codex"]
     claude = results["claude"]
+    deepseek = results["deepseek"]
     grok = results["grok"]
     gemini = results["gemini"]
+    muse = results["muse"]
+    codebuddy = results["codebuddy"]
+    doubao = results["doubao"]
     work = results["live_work"]
     radar = results["radar"]
     if not isinstance(radar, list):
@@ -135,10 +184,18 @@ def collect_snapshot(
     overview = [
         relabel_stale(codex, now=moment, max_age=QUOTA_MAX_AGE),
         relabel_stale(claude, now=moment, max_age=QUOTA_MAX_AGE),
+        relabel_stale(deepseek, now=moment, max_age=QUOTA_MAX_AGE),
         relabel_stale(grok, now=moment, max_age=QUOTA_MAX_AGE),
         relabel_stale(gemini, now=moment, max_age=QUOTA_MAX_AGE),
+        relabel_stale(muse, now=moment, max_age=QUOTA_MAX_AGE),
+        relabel_stale(codebuddy, now=moment, max_age=QUOTA_MAX_AGE),
+        relabel_stale(doubao, now=moment, max_age=QUOTA_MAX_AGE),
     ]
     cards = [_card(item) for item in overview]
+    route_catalog = overlay_qwen_verification(
+        overlay_compatibility_routes(default_route_catalog(), cards),
+        _qwen_verification(root),
+    )
     history_enabled = persist_history if persist_history is not None else now is None
     analytics = analyze_history([], now=moment)
     if history_enabled:
@@ -156,6 +213,8 @@ def collect_snapshot(
         "generated_at": isoformat(moment),
         "bind": "127.0.0.1",
         "overview": cards,
+        "route_catalog": route_catalog.to_dict(),
+        "route_inventory": route_inventory(route_catalog),
         "live_work": _card(work)["payload"] | {
             "quality": work.quality,
             "source": work.source,
@@ -178,6 +237,7 @@ def collect_snapshot(
             for item in radar
         ],
         "analytics": analytics,
+        "team": team_view(cards, load_team_state(root)),
         "notes": [
             "Remaining quota is shown only when a provider actually reports it.",
             "UNKNOWN means the field was not observed; it is not zero.",

@@ -19,8 +19,10 @@ from ...permissions import SESSION_PERMISSION_CEILINGS
 from ..providers import (
     CLAUDE_PERMISSION_MODES,
     CODEX_PROFILES,
+    GEMINI_PERMISSION_LEVELS,
     GROK_PERMISSION_LEVELS,
     PROVIDER_NAMES,
+    gemini_authority_policy,
     prepare_claude_environment,
 )
 
@@ -197,18 +199,19 @@ def _choose_provider(project_dir: Path) -> str | None:
     print("║  d   DeepSeek V4 Pro                     ║")
     print("║  o   OpenAI Codex（GPT-5.6 Sol）         ║")
     print("║  g   Grok Build（官方 CLI）              ║")
+    print("║  m   Gemini（官方 CLI）                 ║")
     print("║  a   Auto（FlowFoundry 自动路由）        ║")
     print("║  q   退出                                ║")
     print("╚══════════════════════════════════════════╝")
     print()
-    choice = _prompt("请选择 (c/d/o/g/a/q): ").lower()
+    choice = _prompt("请选择 (c/d/o/g/m/a/q): ").lower()
     if _prompt_closed:
         print("输入已关闭，已取消。")
         return "error"
     if choice == "q":
         print("已取消。")
         return None
-    if choice in {"c", "d", "o", "g", "a"}:
+    if choice in {"c", "d", "o", "g", "m", "a"}:
         return choice
     print("无效选择，已取消。")
     return "error"
@@ -280,6 +283,36 @@ def _choose_grok_mode() -> dict | None:
     try:
         level = int(choice)
         config = GROK_PERMISSION_LEVELS[level]
+    except (KeyError, ValueError):
+        print("无效选择，已取消。")
+        return {"error": True}
+    return {
+        "level": level,
+        "name": config["name"],
+        "detail": config["detail"],
+        "is_full": config["is_full"],
+    }
+
+
+def _choose_gemini_mode() -> dict | None:
+    """Choose the canonical Founder ceiling for official Gemini CLI."""
+
+    print()
+    print("╔══════════════════════════════════════════╗")
+    print("║  Gemini — 官方 CLI                      ║")
+    print("╠══════════════════════════════════════════╣")
+    for level, cfg in GEMINI_PERMISSION_LEVELS.items():
+        print(f"║  {level}   {cfg['name']}")
+        print(f"║      {cfg['detail']}")
+    print("║  q   返回                                ║")
+    print("╚══════════════════════════════════════════╝")
+    print()
+    choice = _prompt("请选择 (1/2/3/4/q): ").lower()
+    if choice == "q":
+        return None
+    try:
+        level = int(choice)
+        config = GEMINI_PERMISSION_LEVELS[level]
     except (KeyError, ValueError):
         print("无效选择，已取消。")
         return {"error": True}
@@ -471,6 +504,92 @@ def _grok_preflight(project_dir: Path, permission_level: int) -> bool:
             "Grok 将按自身认证优先级处理。",
             file=sys.stderr,
         )
+    return True
+
+
+def _gemini_provider_status() -> dict[str, object]:
+    """Return reusable Gemini health without reading credential material."""
+
+    from ...orchestration.discovery import ProviderDiscovery
+    from ...orchestration.registry import default_registry
+
+    registry = default_registry().select(("gemini-worker",))
+    return ProviderDiscovery(
+        registry, auth_timeout_seconds=12.0
+    ).inspect()[0].to_dict()
+
+
+def _gemini_preflight(project_dir: Path, permission_level: int) -> bool:
+    """Fail closed on CLI incompatibility or a non-executable account tier."""
+
+    gemini_bin = _find_executable("gemini")
+    if not gemini_bin:
+        print("\n错误: Gemini CLI 未安装或不在 PATH 中。", file=sys.stderr)
+        print("官方包: npm install -g @google/gemini-cli", file=sys.stderr)
+        return False
+    if not project_dir.is_dir():
+        print(f"\n错误: 项目目录不存在: {project_dir}", file=sys.stderr)
+        return False
+    if permission_level not in GEMINI_PERMISSION_LEVELS:
+        print(f"\n错误: 未知 Gemini 权限级别: {permission_level}", file=sys.stderr)
+        return False
+    policy = gemini_authority_policy()
+    if not policy.is_file():
+        print(f"\n错误: Gemini authority policy 不存在: {policy}", file=sys.stderr)
+        return False
+    try:
+        version = subprocess.run(
+            [gemini_bin, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        help_result = subprocess.run(
+            [gemini_bin, "--help"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        print("\n错误: 无法检查 Gemini CLI。", file=sys.stderr)
+        return False
+    required_flags = (
+        "--approval-mode",
+        "--sandbox",
+        "--prompt",
+        "--resume",
+        "--output-format",
+        "--admin-policy",
+    )
+    help_text = f"{help_result.stdout}\n{help_result.stderr}"
+    if version.returncode != 0 or help_result.returncode != 0 or any(
+        flag not in help_text for flag in required_flags
+    ):
+        print("\n错误: 当前 Gemini CLI 不支持所需会话参数。", file=sys.stderr)
+        return False
+
+    status = _gemini_provider_status()
+    if status.get("health") == "UNSUPPORTED_ACCOUNT_TIER":
+        print("\nGemini", file=sys.stderr)
+        print("Authenticated · execution unavailable", file=sys.stderr)
+        print(
+            "原因: Personal OAuth tier 当前不受 Gemini CLI 请求路径支持。",
+            file=sys.stderr,
+        )
+        print(
+            "可选: 使用其他已连接 provider；Antigravity、API key、Vertex 或企业路径需要 Founder 明确选择，CC 不会自动配置。",
+            file=sys.stderr,
+        )
+        return False
+    if status.get("readiness") != "READY":
+        print(
+            f"\nGemini 当前不可执行: {status.get('health', 'UNKNOWN')} ",
+            f"({status.get('availability_reason') or 'unknown reason'})",
+            file=sys.stderr,
+        )
+        return False
     return True
 
 
@@ -832,6 +951,30 @@ def _launch_grok(project_dir: Path, permission_level: int) -> int:
     return 0  # unreachable after execv
 
 
+def _launch_gemini(project_dir: Path, permission_level: int) -> int:
+    """Hand the restored terminal directly to the official Gemini CLI."""
+
+    gemini_bin = _find_executable("gemini")
+    if not gemini_bin:
+        print("错误：Gemini CLI 未安装。", file=sys.stderr)
+        return 1
+    config = GEMINI_PERMISSION_LEVELS.get(permission_level)
+    if config is None:
+        print(f"错误：未知 Gemini 权限级别: {permission_level}", file=sys.stderr)
+        return 1
+    os.environ["CC_ACTIVE_PROJECT"] = str(project_dir)
+    os.environ["CC_PROJECT_MODE"] = "existing"
+    os.chdir(project_dir)
+    args = [
+        gemini_bin,
+        *config["args"],
+        "--admin-policy",
+        str(gemini_authority_policy()),
+    ]
+    os.execv(gemini_bin, args)
+    return 0  # unreachable after execv
+
+
 def _launch_flowfoundry(project_dir: Path, permission_level: int) -> int:
     """Enter the existing FlowFoundry goal loop for the selected project."""
     from ...daily import run
@@ -984,6 +1127,20 @@ def main() -> int:
             if not _grok_preflight(project_dir, int(grok_cfg["level"])):
                 return 1
             return _launch_grok(project_dir, int(grok_cfg["level"]))
+
+        elif provider == "m":
+            gemini_cfg = _choose_gemini_mode()
+            if gemini_cfg is None:
+                continue
+            if gemini_cfg.get("error"):
+                return 1
+            if not _gemini_preflight(project_dir, int(gemini_cfg["level"])):
+                return 2
+            if gemini_cfg["is_full"] and not _confirm_remote(
+                str(gemini_cfg["name"])
+            ):
+                return 1
+            return _launch_gemini(project_dir, int(gemini_cfg["level"]))
 
         else:
             # Claude / DeepSeek path

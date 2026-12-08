@@ -124,7 +124,7 @@ def save_task_report(
     changed, added, removed = _changed_files(root)
     relative_report = report_path.relative_to(root)
     complete_result_section = (
-        "\n## Complete final result\n\n" + report.complete_result + "\n"
+        f"\n## Complete final result\n\n{report.complete_result}\n"
         if report.complete_result
         else ""
     )

@@ -5,6 +5,8 @@ import json
 import subprocess
 import tempfile
 import unittest
+from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -16,6 +18,8 @@ from flowfoundry.goal_runner import (
     environment_status,
     run_goal,
 )
+from flowfoundry.executors import ExecutorResult
+from flowfoundry.providers.routes import RouteCatalog, default_route_catalog
 
 
 EVENTS = "\n".join(
@@ -65,12 +69,51 @@ class FakeProcess:
 class GoalRunnerTests(unittest.TestCase):
     def setUp(self) -> None:
         self.processes: list[FakeProcess] = []
+        catalog = default_route_catalog()
+        observed_at = datetime.now(timezone.utc).isoformat()
+        routes = [
+            replace(
+                route,
+                auth_state="AUTH_VERIFIED",
+                execution_state="WORKER_VERIFIED",
+                health="AVAILABLE",
+                permission_ceiling=3,
+                last_verified=observed_at,
+            )
+            if route.route_id == "codex-compat"
+            else route
+            for route in catalog.routes.values()
+        ]
+        runtimes = [
+            replace(runtime, installed=True)
+            if runtime.runtime_id == "codex-cli"
+            else runtime
+            for runtime in catalog.runtimes.values()
+        ]
+        self.catalog = RouteCatalog(
+            connectors=catalog.connectors.values(),
+            models=catalog.models.values(),
+            runtimes=runtimes,
+            routes=routes,
+        )
+        self.route_patch = patch(
+            "flowfoundry.goal_runner.build_live_route_catalog",
+            return_value=(self.catalog, []),
+        )
+        self.route_patch.start()
+        self.addCleanup(self.route_patch.stop)
 
     def completed(self, command: list[str], **kwargs: object) -> subprocess.CompletedProcess:
         if command[:3] == ["git", "status", "--porcelain=v1"]:
-            return subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
+            cwd = Path(str(kwargs.get("cwd") or "."))
+            status = b"?? helper.py\0" if (cwd / "helper.py").is_file() else b""
+            return subprocess.CompletedProcess(command, 0, stdout=status, stderr=b"")
         if command == ["git", "rev-parse", "HEAD"]:
             return subprocess.CompletedProcess(command, 0, stdout="head-123\n", stderr="")
+        if command == ["git", "branch", "--show-current"]:
+            return subprocess.CompletedProcess(command, 0, stdout="test-route\n", stderr="")
+        if command[:2] == ["git", "show"]:
+            return subprocess.CompletedProcess(command, 1, stdout=b"", stderr=b"")
         if command[:3] == ["git", "diff", "--check"]:
             return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
         self.fail(f"unexpected subprocess.run call: {command}")
@@ -120,6 +163,92 @@ class GoalRunnerTests(unittest.TestCase):
                 "provider diagnostic\n",
             )
             self.assertEqual(len(self.processes), 1, "normal work must not add a reporter call")
+
+    def test_product_runtime_automatically_hands_same_goal_to_second_route(self) -> None:
+        observed_at = datetime.now(timezone.utc).isoformat()
+        catalog = self.catalog.with_routes(
+            replace(
+                route,
+                auth_state="AUTH_VERIFIED",
+                execution_state="WORKER_VERIFIED",
+                health="AVAILABLE",
+                permission_ceiling=3,
+                last_verified=observed_at,
+            )
+            if route.route_id == "grok-compat"
+            else route
+            for route in self.catalog.routes.values()
+        )
+        catalog = RouteCatalog(
+            connectors=catalog.connectors.values(),
+            models=catalog.models.values(),
+            runtimes=(
+                replace(runtime, installed=True)
+                if runtime.runtime_id in {"codex-cli", "grok-build"}
+                else runtime
+                for runtime in catalog.runtimes.values()
+            ),
+            routes=catalog.routes.values(),
+        )
+
+        def execute(route, *, root: Path, attempt: int, **_kwargs: object):
+            path = root / "helper.py"
+            if attempt == 1:
+                path.write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+                response = "Added the helper; its test remains to be run."
+                evidence = ()
+                session = "codex-session"
+            else:
+                response = "Continued the same goal and verified the helper."
+                evidence = ({
+                    "command": "python -m unittest",
+                    "exit_code": 0,
+                    "status": "completed",
+                    "cwd": str(root),
+                    "source": "worker-execution",
+                    "order": 1,
+                    "output_tail": "OK",
+                },)
+                session = "grok-session"
+            result = ExecutorResult(
+                status="completed",
+                output=response,
+                agent_response=response,
+                evidence=evidence,
+                metadata={"return_code": 0, "provider_session_id": session},
+            )
+            parsed = {"thread_id": session if attempt == 1 else None, "commands": list(evidence)}
+            return result, parsed, "", [route.route_id]
+
+        with tempfile.TemporaryDirectory() as temp_dir, patch(
+            "flowfoundry.goal_runner.subprocess.run", side_effect=self.completed
+        ), patch(
+            "flowfoundry.goal_runner._execute_route", side_effect=execute
+        ), patch.dict(
+            "os.environ", {"FLOWFOUNDRY_ENABLE_FAILURE_INJECTION": "1"}
+        ):
+            root = Path(temp_dir)
+            code, result = run_goal(
+                "add a tested helper",
+                root=root,
+                runs_root=root / ".flowfoundry" / "do",
+                inject_failure_after_worker="RATE_LIMITED",
+                route_catalog=catalog,
+            )
+            handoff_exists = Path(result["handoff"]["path"]).is_file()
+
+        self.assertEqual(code, 0)
+        self.assertEqual(result["status"], "PASS")
+        self.assertEqual(result["execution_route"]["route_id"], "grok-compat")
+        self.assertEqual(result["previous_worker"]["route_id"], "codex-compat")
+        self.assertEqual(result["transfer_reason"], "RATE_LIMITED")
+        self.assertEqual(len(result["worker_history"]), 2)
+        self.assertTrue(result["worker_history"][1]["continued_same_goal"])
+        self.assertEqual(
+            result["worker_history"][0]["session_permission_ceiling"],
+            result["worker_history"][1]["session_permission_ceiling"],
+        )
+        self.assertTrue(handoff_exists)
 
     def test_substantive_agent_response_survives_persistence(self) -> None:
         response = (

@@ -2,12 +2,29 @@
 
 All notable changes intended for public releases will be documented here.
 
-The project has not yet created an approved public FlowFoundry release from the
-current product line. Package metadata currently reports `0.2.0`, but the first
-public tag must be chosen only after the sanitized publication candidate,
-license boundary, release notes, and version policy are reconciled.
+The first public preview is `v0.2.0-alpha.1`. Package metadata reports
+`0.2.0` while the public API and provider support remain Alpha.
 
 ## Unreleased
+
+### Goal execution and providers
+
+- Added live route selection across provider, model, and agent runtime facts.
+- Added bounded Worker handoff after eligible provider failures, with a
+  persisted factual handoff and the original permission ceiling.
+- Added provider state and route contracts for DeepSeek, Gemini, Muse,
+  CodeBuddy, and Doubao. Availability still depends on each user's installed
+  CLI and account capability.
+- Improved evidence-based evaluation and Control Center visibility for the
+  current Worker, route, and handoff history.
+
+### Workspace integration
+
+- Improved the Classic CC launcher and Auto display for direct provider use
+  and goal execution.
+- Added regression tests for route selection, provider state, and handoff.
+
+## v0.2.0-alpha.1 — 2026-11-21
 
 ### Productization
 
@@ -36,6 +53,3 @@ license boundary, release notes, and version policy are reconciled.
   limitations.
 - Added the four-phase public release plan for private review,
   `v0.2.0-alpha.1`, community feedback, and a later stable contract.
-
-No release tag, remote push, protected-branch mutation, or frozen-RC change is
-part of this changelog entry.

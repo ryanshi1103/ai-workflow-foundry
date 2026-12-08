@@ -24,6 +24,9 @@ class ExecutorResult:
     # The responsible provider's final answer, preserved independently from
     # evaluator status and evidence. ``output`` remains for API compatibility.
     agent_response: str = ""
+    # Provider-specific session and health facts.  Values are bounded metadata,
+    # never credential material or hidden reasoning.
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 class Executor(Protocol):

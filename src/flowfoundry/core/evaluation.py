@@ -35,6 +35,63 @@ class Evaluation:
 
 _URL = re.compile(r"https?://[^\s)>\]]+")
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+_DEV_NULL_STDIN = re.compile(r"\s*<\s*/dev/null\s*$")
+
+
+def _goal_module_smoke(command: str, goal: str, *, depth: int = 0) -> str | None:
+    """Return a goal-named Python module exercised by one safe smoke command.
+
+    Relevance comes from the Founder's goal, not the Worker's prose.  Only a
+    direct ``python -m dotted.module`` invocation (optionally wrapped by one
+    shell and with stdin redirected from ``/dev/null``) qualifies.
+    """
+    if depth > 4:
+        return None
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return None
+    if not words:
+        return None
+    executable = PurePosixPath(words[0]).name
+    if executable in {"bash", "sh", "zsh"}:
+        if len(words) != 3 or words[1] not in {"-c", "-lc"}:
+            return None
+        return _goal_module_smoke(words[2], goal, depth=depth + 1)
+
+    cleaned = _DEV_NULL_STDIN.sub("", command)
+    unsupported = (";", "|", "\n", "\r", "<", ">", "`", "$", "(", ")", "&")
+    if any(symbol in cleaned for symbol in unsupported):
+        return None
+    try:
+        argv = shlex.split(cleaned)
+    except ValueError:
+        return None
+    if argv and argv[0] == "env":
+        argv = argv[1:]
+    while argv and _ASSIGNMENT.match(argv[0]):
+        argv = argv[1:]
+    if len(argv) < 3 or not re.fullmatch(
+        r"python(?:3(?:\.\d+)?)?", PurePosixPath(argv[0]).name
+    ) or argv[1] != "-m":
+        return None
+    module = argv[2]
+    if "." not in module or any(
+        arg in {"--help", "-h", "--version", "-V"} for arg in argv[3:]
+    ):
+        return None
+    if not re.search(rf"(?<![\w.]){re.escape(module)}(?![\w.])", goal):
+        return None
+    return module
+
+
+def _acceptance_basis(command: str, goal: str) -> str | None:
+    if _is_acceptance_command(command):
+        return "recognized-test-or-build"
+    module = _goal_module_smoke(command, goal)
+    if module:
+        return f"goal-named-module-smoke:{module}"
+    return None
 
 
 def _is_acceptance_command(command: str, *, depth: int = 0) -> bool:
@@ -104,7 +161,9 @@ def _is_acceptance_command(command: str, *, depth: int = 0) -> bool:
 
 
 def _command_evidence(
-    commands: Sequence[dict[str, Any]], checks: Sequence[dict[str, Any]]
+    commands: Sequence[dict[str, Any]],
+    checks: Sequence[dict[str, Any]],
+    goal: str,
 ) -> tuple[list[dict[str, Any]], bool, bool]:
     evidence: list[dict[str, Any]] = []
     latest_executor_checks: dict[str, tuple[bool, bool]] = {}
@@ -113,7 +172,21 @@ def _command_evidence(
         command = str(item.get("command", ""))
         exit_code = item.get("exit_code")
         explicit_check = index >= len(commands)
-        is_acceptance = _is_acceptance_command(command)
+        acceptance_basis = (
+            None
+            if item.get("command_truncated")
+            else _acceptance_basis(command, goal)
+        )
+        if acceptance_basis and acceptance_basis.startswith(
+            "goal-named-module-smoke:"
+        ):
+            if (
+                item.get("source") != "worker-execution"
+                or item.get("status") != "completed"
+                or not item.get("cwd")
+            ):
+                acceptance_basis = None
+        is_acceptance = acceptance_basis is not None
         is_check = explicit_check or is_acceptance or command == "git diff --check"
         if is_check:
             # Retain the history below, but let a successful rerun resolve the
@@ -122,14 +195,29 @@ def _command_evidence(
             target = latest_explicit_checks if explicit_check else latest_executor_checks
             target[command] = (is_acceptance and succeeded, not succeeded)
         if is_check or exit_code not in (0, None):
-            evidence.append(
-                {
-                    "kind": "command",
-                    "command": command,
-                    "exit_code": exit_code,
-                    "acceptance_check": is_acceptance,
-                }
-            )
+            record = {
+                "kind": "command",
+                "command": command,
+                "exit_code": exit_code,
+                "acceptance_check": is_acceptance,
+            }
+            if acceptance_basis:
+                record["acceptance_basis"] = acceptance_basis
+            for key in (
+                "cwd",
+                "source",
+                "order",
+                "status",
+                "output_tail",
+                "output_truncated",
+                "output_stream",
+                "stdout_tail",
+                "stderr_tail",
+                "elapsed_seconds",
+            ):
+                if key in item:
+                    record[key] = item[key]
+            evidence.append(record)
             if item.get("error"):
                 evidence[-1]["error"] = str(item["error"])
     all_checks = (*latest_executor_checks.values(), *latest_explicit_checks.values())
@@ -155,8 +243,11 @@ def evaluate_result(
     commands: Sequence[dict[str, Any]],
     checks: Sequence[dict[str, Any]],
     changed_paths: Sequence[str],
+    goal: str = "",
 ) -> Evaluation:
-    evidence, acceptance_passed, command_failed = _command_evidence(commands, checks)
+    evidence, acceptance_passed, command_failed = _command_evidence(
+        commands, checks, goal
+    )
     if not executor_succeeded:
         evidence.append({"kind": "executor", "succeeded": False})
         return Evaluation(EvaluationStatus.FAIL, tuple(evidence), "Review the executor error.")

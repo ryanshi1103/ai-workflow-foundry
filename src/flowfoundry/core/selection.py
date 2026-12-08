@@ -50,6 +50,7 @@ _CODING = (
 _IMPLEMENT_VERBS = (
     "fix",
     "repair",
+    "correct",
     "add",
     "update",
     "patch",
@@ -61,6 +62,14 @@ _IMPLEMENT_VERBS = (
     "更新",
     "实现",
     "修改",
+)
+_DIRECT_IMPLEMENT = (
+    "fix this",
+    "fix it",
+    "repair this",
+    "repair it",
+    "修好",
+    "改对",
 )
 _IMPLEMENT_OBJECTS = (
     "mapping",
@@ -80,6 +89,9 @@ _IMPLEMENT_OBJECTS = (
     "executor",
     "broker",
     "readme",
+    "documentation",
+    "docs",
+    "implementation",
     "file",
     "files",
     "映射",
@@ -88,6 +100,7 @@ _IMPLEMENT_OBJECTS = (
     "超时",
     "适配",
     "接口",
+    "文档",
 )
 _PATH = re.compile(
     r"(?<![a-z0-9])(?:[\w.-]+/)+[\w.-]+"
@@ -109,6 +122,21 @@ _CURRENT_RESEARCH = (
     "新闻",
     "查询",
 )
+_CURRENT_WORDS = ("current", "currently", "当前")
+_EXTERNAL_CONTEXT = (
+    "external",
+    "public",
+    "official",
+    "api",
+    "sdk",
+    "service",
+    "sources",
+    "外部",
+    "公开",
+    "官方",
+    "来源",
+    "模型价格",
+)
 _RESEARCH = ("research", "sources", "source", "调查", "研究", "来源")
 _SECOND_OPINION = (
     "material conflict",
@@ -118,6 +146,30 @@ _SECOND_OPINION = (
     "高度不确定",
     "独立意见",
 )
+_NO_WRITE = (
+    "do not modify",
+    "don't modify",
+    "read-only",
+    "read only",
+    "no edits",
+    "inspect only",
+    "only inspect",
+    "不要修改",
+    "不要改",
+    "不修改",
+    "只读",
+)
+_READ_TASK = re.compile(
+    r"\b(?:read|inspect|audit|review)\b.{0,100}"
+    r"\b(?:code|files?|paths?|repository|repo|readme|architecture)\b",
+    re.IGNORECASE,
+)
+_NO_WRITE_CHANGE = re.compile(
+    r"\b(?:do not|don't)\s+change"
+    r"(?!\s+(?:the\s+)?(?:behavior|behaviour|semantics|output))",
+    re.IGNORECASE,
+)
+_SCOPED_WRITE = ("only modify", "only change", "只修改", "只改")
 
 
 def select_path(
@@ -137,11 +189,18 @@ def select_path(
     contract = f"{expected_artifact or ''} {acceptance_criteria or ''}".casefold()
     contract_coding = any(word in contract for word in ("test", "code", "repository", "build", "lint", "type-check", "changed files"))
     contract_research = any(word in contract for word in ("source", "url", "fresh", "citation", "current intelligence"))
-    implement = any(contains(marker) for marker in _IMPLEMENT_VERBS) and (
-        any(contains(marker) for marker in _IMPLEMENT_OBJECTS) or bool(_PATH.search(folded))
+    implement = any(contains(marker) for marker in _DIRECT_IMPLEMENT) or (
+        any(contains(marker) for marker in _IMPLEMENT_VERBS)
+        and (
+            any(contains(marker) for marker in _IMPLEMENT_OBJECTS)
+            or bool(_PATH.search(folded))
+        )
     )
     coding = contract_coding or implement or any(contains(marker) for marker in _CODING)
-    current = any(contains(marker) for marker in _CURRENT_RESEARCH)
+    current = any(contains(marker) for marker in _CURRENT_RESEARCH) or (
+        any(contains(marker) for marker in _CURRENT_WORDS)
+        and any(contains(marker) for marker in _EXTERNAL_CONTEXT)
+    )
     research = current or (any(contains(marker) for marker in _RESEARCH) and not contract_coding)
     if requested_capability and requested_capability.casefold() in {"coding", "research", "general"}:
         requested = TaskKind(requested_capability.casefold())
@@ -149,6 +208,23 @@ def select_path(
             coding, research = True, False
         elif requested == TaskKind.RESEARCH and not contract_coding:
             coding, research = False, True
+    # An explicit, credible no-write instruction is a capability ceiling. It
+    # outranks broad repository/code nouns and a recorded/requested capability.
+    # Read/inspect verbs alone also stay read-only unless the same goal contains
+    # a clear implementation action (for example, "inspect it, then fix it").
+    no_write = (
+        any(contains(marker) for marker in _NO_WRITE)
+        or bool(_NO_WRITE_CHANGE.search(folded))
+        or ("只看" in folded and "不要只看" not in folded)
+    )
+    if implement and any(contains(marker) for marker in _SCOPED_WRITE):
+        no_write = False
+    read_task = bool(_READ_TASK.search(folded)) or (
+        any(marker in folded for marker in ("读一下", "看看", "检查", "审查"))
+        and any(marker in folded for marker in ("代码", "文件", "仓库", "readme", "架构"))
+    )
+    if no_write or (read_task and not implement):
+        coding = False
     second_opinion = any(contains(marker) for marker in _SECOND_OPINION)
 
     if coding:

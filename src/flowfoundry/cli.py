@@ -21,6 +21,7 @@ from .coordinator import (
 from .ask import ask_project
 from .project_context import import_context
 from .goal_runner import environment_status, project_root, run_goal
+from .providers.descriptors import PROVIDER_DESCRIPTORS
 
 
 def _agent_response(value: dict[str, object]) -> str:
@@ -85,6 +86,29 @@ def build_parser(*, include_legacy: bool = False) -> argparse.ArgumentParser:
     do.add_argument("--read-only", action="store_true")
     do.add_argument("--permission-level", type=int, choices=(1, 2, 3, 4), default=None,
                     help=argparse.SUPPRESS)
+    do.add_argument(
+        "--worker",
+        choices=tuple(item.provider_id for item in PROVIDER_DESCRIPTORS),
+        default=None,
+        help="select the Responsible Worker (default: current minimum-sufficient route)",
+    )
+    do.add_argument(
+        "--route",
+        default=None,
+        help="select an explicit ExecutionRoute (advanced)",
+    )
+    do.add_argument(
+        "--inject-failure-after-worker",
+        choices=(
+            "RATE_LIMITED",
+            "QUOTA_EXHAUSTED",
+            "PROVIDER_UNAVAILABLE",
+            "AUTH_CAPABILITY_LOST",
+            "UNSUPPORTED_ACCOUNT_TIER",
+        ),
+        default=None,
+        help=argparse.SUPPRESS,
+    )
     do.add_argument("--resume", metavar="RUN_ID")
     do.add_argument("--check", action="append", default=[])
     do.add_argument("--timeout", type=int, default=1800)
@@ -205,8 +229,18 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "do":
             root = project_root(args.workspace)
             if args.background:
-                if args.check or args.resume or args.dry_run:
-                    raise ValueError("--background cannot be combined with --check, --resume, or --dry-run")
+                if (
+                    args.check
+                    or args.resume
+                    or args.dry_run
+                    or args.worker
+                    or args.route
+                    or args.inject_failure_after_worker
+                ):
+                    raise ValueError(
+                        "--background cannot be combined with --check, --resume, "
+                        "--dry-run, --worker, --route, or failure injection"
+                    )
                 task = create_task(root, args.goal, priority=args.priority, read_only=args.read_only,
                                    permission_level=args.permission_level)
                 print(f"GOAL\n{task.parent_goal}\n")
@@ -235,6 +269,9 @@ def main(argv: list[str] | None = None) -> int:
                 timeout_seconds=args.timeout,
                 dry_run=args.dry_run,
                 verbose=args.verbose,
+                responsible_worker=args.worker,
+                execution_route=args.route,
+                inject_failure_after_worker=args.inject_failure_after_worker,
                 progress=(
                     None
                     if args.dry_run or not args.verbose

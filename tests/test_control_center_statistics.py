@@ -52,6 +52,41 @@ def series_for(provider: str, window: str, records: list[dict], *, now: datetime
 
 
 class HistoryStoreTests(unittest.TestCase):
+    def test_history_accepts_deepseek_usage_without_inventing_quota(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            store = HistoryStore(Path(directory) / "history.sqlite3")
+            card = {
+                "provider": "deepseek",
+                "health": "AVAILABLE",
+                "quality": "EXACT_LOCAL",
+                "source": "deepseek.compatible-profile.local",
+                "observed_at": NOW.isoformat(),
+                "payload": {
+                    "local_tokens": {
+                        "input_tokens": 120,
+                        "output_tokens": 30,
+                        "messages": 4,
+                    }
+                },
+                "windows": [
+                    {
+                        "id": "provider",
+                        "remaining_percent": None,
+                        "resets_at": None,
+                        "quality": "UNKNOWN",
+                    }
+                ],
+            }
+            inserted = store.record_cards([card], sampled_at=NOW)
+            self.assertEqual(inserted, 4)
+            records = store.read()
+            by_metric = {item["metric"]: item for item in records}
+            self.assertIsNone(by_metric["remaining_percent"]["value"])
+            self.assertEqual(by_metric["remaining_percent"]["quality"], "UNKNOWN")
+            self.assertEqual(by_metric["local_input_tokens"]["value"], 120)
+            self.assertEqual(by_metric["local_output_tokens"]["value"], 30)
+            self.assertEqual(by_metric["local_messages"]["value"], 4)
+
     def test_sqlite_history_keeps_missing_semantics_and_required_provenance(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "history.sqlite3"

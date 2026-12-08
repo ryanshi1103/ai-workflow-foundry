@@ -61,6 +61,7 @@ def pending_snapshot(now: datetime | None = None) -> dict[str, Any]:
             "events": [],
         },
         "radar": [],
+        "team": None,
         "analytics": {
             "metric": "remaining_percent",
             "series": [],

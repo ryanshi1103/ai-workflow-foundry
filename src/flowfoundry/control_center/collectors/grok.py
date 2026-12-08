@@ -95,6 +95,7 @@ def collect_grok(
             if stamp:
                 latest_update = stamp
 
+    auth_present = (grok_home / "auth.json").is_file()
     inspect_ok = False
     inspect_error = None
     version = None
@@ -148,7 +149,13 @@ def collect_grok(
             "weekly_remaining": Quality.UNKNOWN.value,
             "cli_version": version,
             "inspect_ok": inspect_ok,
-            "note": "Weekly remaining quota is UNKNOWN unless the CLI exposes it.",
+            "installed": True,
+            "authenticated": auth_present,
+            "authentication_state": "verified" if auth_present else "not_authenticated",
+            "auth_method": "provider_store" if auth_present else "unknown",
+            "execution": "available" if auth_present else "unavailable",
+            "request_capability": "available" if auth_present else "unavailable",
+            "note": "Weekly remaining quota is UNKNOWN unless the CLI exposes it. auth.json is detected by presence and is not read.",
         },
         source_class=SourceClass.LOCAL.value,
         failure_state=failure,

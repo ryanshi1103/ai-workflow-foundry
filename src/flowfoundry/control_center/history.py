@@ -6,6 +6,7 @@ transcripts, and model text never enter this database.
 
 from __future__ import annotations
 
+import math
 import os
 import sqlite3
 from contextlib import closing
@@ -105,6 +106,28 @@ class HistoryStore:
                         SCHEMA_VERSION,
                     )
                 )
+            local_tokens = payload.get("local_tokens")
+            if isinstance(local_tokens, dict):
+                for key in ("input_tokens", "output_tokens", "messages"):
+                    value = _safe_number(local_tokens.get(key))
+                    if value is None:
+                        continue
+                    rows.append(
+                        (
+                            stamp,
+                            source_observed_at,
+                            provider,
+                            f"local_{key}",
+                            "provider",
+                            value,
+                            quality,
+                            source,
+                            None,
+                            1 if stale else 0,
+                            status,
+                            SCHEMA_VERSION,
+                        )
+                    )
         if not rows:
             return 0
         with closing(self._connect()) as connection:
@@ -168,6 +191,16 @@ def _safe_percentage(value: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     if not 0 <= number <= 100:
+        return None
+    return number
+
+
+def _safe_number(value: Any) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number) or number < 0:
         return None
     return number
 
