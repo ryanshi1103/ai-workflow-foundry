@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from flowfoundry.cli import main
 from flowfoundry.orchestration.planner import RuleBasedPlanner
+from flowfoundry.orchestration.discovery import ProviderDiscovery
 from flowfoundry.orchestration.workspace import RunWorkspace
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -115,6 +116,15 @@ class TeamCliTests(unittest.TestCase):
         with patch(
             "flowfoundry.orchestration.discovery._run_command",
             side_effect=authenticated_status,
+        ), patch(
+            "flowfoundry.orchestration.cli.ProviderDiscovery",
+            side_effect=lambda registry, **kwargs: ProviderDiscovery(
+                registry,
+                executable_lookup=lambda name: (
+                    f"/usr/bin/{name}" if name in {"codex", "claude", "gemini"} else None
+                ),
+                **kwargs,
+            ),
         ):
             result, output, error = self.call("team", "providers")
         self.assertEqual((result, error), (0, ""))
