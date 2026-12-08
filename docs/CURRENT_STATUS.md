@@ -10,6 +10,12 @@ depends on the user's own CLI and account. Other routes are experimental or
 environment-specific; availability on the maintainer's machine does not prove
 general support.
 
+The goal runtime now records provider, model, agent runtime, and route as
+separate facts. It can hand a goal to another eligible Worker after selected
+provider failures, carrying a factual work summary and the same permission
+ceiling. Route visibility does not mean that a provider is authenticated or
+available to every user.
+
 The desktop File Bridge contains a React/Tauri shell and read-only Linux Samba
 diagnostics. A Fedora native build and package were produced on one development
 host, but a packaged app has not been installed or tested on another machine.
@@ -22,7 +28,7 @@ their own license files retain those notices. The Feedback Intelligence
 application is not included in this snapshot because its publication license
 is unresolved.
 
-This snapshot omits private session records, historical migration archives,
-local runtime state, secrets, and unfinished working-tree changes. A released
+The public tree omits private session records, historical migration archives,
+local runtime state, and secrets. A released
 artifact, green CI, or real-device acceptance should be claimed only when
 there is corresponding evidence.

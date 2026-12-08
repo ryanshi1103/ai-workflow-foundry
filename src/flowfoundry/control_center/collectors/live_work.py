@@ -207,8 +207,8 @@ def collect_live_work(*, now: datetime, root: Path) -> Observation:
         operation = f"FlowFoundry task state: {state}"
         events.insert(0, {"kind": "state_transition", "detail": state})
     tokens = _tokens(result) if isinstance(result, dict) else None
-    if worker and str(worker).casefold() == "codex":
-        worker = "Codex"
+    worker = _provider_display_name(worker)
+    specialist = _provider_display_name(specialist)
     return Observation(
         kind=Kind.WORK.value,
         provider=PROVIDER,
@@ -233,3 +233,14 @@ def collect_live_work(*, now: datetime, root: Path) -> Observation:
         source_class=SourceClass.LOCAL.value,
         failure_state=FailureState.AVAILABLE.value,
     )
+
+
+def _provider_display_name(value: Any) -> Any:
+    if not isinstance(value, str):
+        return value
+    normalized = value.casefold().replace("_", "-")
+    if normalized == "codex":
+        return "Codex"
+    if normalized == "deepseek" or normalized.startswith("deepseek-"):
+        return "DeepSeek"
+    return value

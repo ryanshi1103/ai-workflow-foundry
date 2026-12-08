@@ -30,8 +30,12 @@ class RegistryTests(unittest.TestCase):
                 "claude-architect",
                 "codex-builder",
                 "deepseek-reviewer",
+                "codebuddy-worker",
+                "doubao-worker",
+                "gemini-worker",
                 "grok-critic",
                 "local-tester",
+                "muse-worker",
             },
         )
 

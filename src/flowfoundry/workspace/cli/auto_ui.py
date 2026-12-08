@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from ...ask import ask_project
-from ...daily import _is_question, ensure_project_state, latest_resumable_run
+from ...daily import _should_ask_project, ensure_project_state, latest_resumable_run
 from ...goal_runner import run_goal
 from ...permissions import session_permission
 from .layout import display_width, pad, render_box, truncate, wrap_text
@@ -599,7 +599,8 @@ def _verification_evidence(verification: dict[str, Any]) -> str:
             outcome = "PASS" if exit_code == 0 else ("ERROR" if exit_code is None else "FAIL")
             command = _safe_text(item.get("command"))
             if command:
-                rows.append(f"• {outcome} · {command}")
+                label = "目标验收" if item.get("acceptance_check") else "执行证据"
+                rows.append(f"• {label} {outcome} · {command}")
         elif kind == "sources":
             rows.append(f"• 可追溯来源：{item.get('count', 0)}")
         elif kind == "executor" and item.get("succeeded") is False:
@@ -743,7 +744,8 @@ def run_auto_session(term: RawTerm, project: Path, permission_level: int) -> str
                 continue
 
         started = time.monotonic()
-        phase = "查找项目记录" if _is_question(goal) else "理解目标"
+        project_ask = _should_ask_project(goal)
+        phase = "查找项目记录" if project_ask else "理解目标"
         _draw_running(
             term,
             project=project,
@@ -753,7 +755,7 @@ def run_auto_session(term: RawTerm, project: Path, permission_level: int) -> str
             started=started,
         )
         try:
-            if _is_question(goal):
+            if project_ask:
                 presented = _ask_result(ask_project(project, goal))
             else:
                 def progress(message: str) -> None:

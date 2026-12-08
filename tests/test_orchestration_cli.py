@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import io
 import json
-import os
 import subprocess
 import tempfile
 import unittest
@@ -76,21 +75,34 @@ class TeamCliTests(unittest.TestCase):
         self.assertFalse(self.runs_root.exists())
 
     def test_provider_status_is_structured_and_contains_no_credentials(self) -> None:
-        fake_bin = Path(self.temp_dir.name) / "bin"
-        fake_bin.mkdir()
-        for name in ("codex", "claude"):
-            executable = fake_bin / name
-            executable.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-            executable.chmod(0o755)
-
         def authenticated_status(
             command: tuple[str, ...],
             timeout: float,
             environment: dict[str, str] | None = None,
         ) -> subprocess.CompletedProcess[str]:
-            if Path(command[0]).name == "codex":
+            name = Path(command[0]).name
+            if name in {"muse", "codebuddy", "doubao", "doubao-ark"}:
+                if command[-1] == "--version":
+                    return subprocess.CompletedProcess(command, 0, stdout="test\n", stderr="")
+                return subprocess.CompletedProcess(
+                    command, 1, stdout="", stderr="not authenticated"
+                )
+            if environment is None:
+                environment = {}
+            if name == "codex":
                 return subprocess.CompletedProcess(
                     command, 0, stdout="Logged in using ChatGPT", stderr=""
+                )
+            if name == "gemini":
+                if command[-1] == "--version":
+                    return subprocess.CompletedProcess(
+                        command, 0, stdout="0.62.0\n", stderr=""
+                    )
+                return subprocess.CompletedProcess(
+                    command,
+                    0,
+                    stdout="",
+                    stderr="IneligibleTierError: UNSUPPORTED_CLIENT",
                 )
             profile = Path(environment["CLAUDE_CONFIG_DIR"]).name
             return subprocess.CompletedProcess(
@@ -100,7 +112,7 @@ class TeamCliTests(unittest.TestCase):
                 stderr="",
             )
 
-        with patch.dict(os.environ, {"PATH": f"{fake_bin}:{os.environ.get('PATH', '')}"}), patch(
+        with patch(
             "flowfoundry.orchestration.discovery._run_command",
             side_effect=authenticated_status,
         ):
@@ -113,8 +125,12 @@ class TeamCliTests(unittest.TestCase):
                 "claude-architect",
                 "codex-builder",
                 "deepseek-reviewer",
+                "codebuddy-worker",
+                "doubao-worker",
+                "gemini-worker",
                 "grok-critic",
                 "local-tester",
+                "muse-worker",
             },
         )
         for status in statuses:
@@ -132,7 +148,15 @@ class TeamCliTests(unittest.TestCase):
             )
             self.assertIn(
                 status["readiness"],
-                {"READY", "AVAILABLE_UNVERIFIED", "UNAVAILABLE"},
+                {
+                    "READY",
+                    "AVAILABLE_UNVERIFIED",
+                    "UNAVAILABLE",
+                    "UNSUPPORTED_ACCOUNT_TIER",
+                    "WAITING_HUMAN_AUTH",
+                    "PLAN_REQUIRED",
+                    "AUTH_REQUIRED",
+                },
             )
             self.assertNotIn("credential_value", status)
         codex = next(status for status in statuses if status["provider"] == "codex")
@@ -148,6 +172,10 @@ class TeamCliTests(unittest.TestCase):
         self.assertEqual(deepseek["readiness"], "READY")
         self.assertEqual(deepseek["runtime_profile"], "deepseek_compatible")
         self.assertEqual(deepseek["provider_identity_state"], "verified")
+        gemini = next(status for status in statuses if status["provider"] == "gemini")
+        self.assertEqual(gemini["authentication_state"], "verified")
+        self.assertEqual(gemini["readiness"], "UNSUPPORTED_ACCOUNT_TIER")
+        self.assertEqual(gemini["request_capability"], "unavailable")
 
     def test_run_persists_explicit_shared_workspace(self) -> None:
         task_file = Path(self.temp_dir.name) / "workspace-goal.json"

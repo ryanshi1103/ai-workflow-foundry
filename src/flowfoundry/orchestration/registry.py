@@ -6,11 +6,14 @@ import sys
 from dataclasses import replace
 from typing import Iterable
 
+from ..providers.descriptors import PROVIDER_DESCRIPTORS
 from ..workspace.providers.config import claude_profile_provider
 from .models import AgentSpec, IsolationMode, TaskSpec
 
 _COST_ORDER = {"free": 0, "low": 1, "medium": 2, "high": 3}
-_AUTH_REQUIRED_PROVIDERS = frozenset({"codex", "claude", "deepseek", "grok"})
+_AUTH_REQUIRED_PROVIDERS = frozenset(
+    item.provider_id for item in PROVIDER_DESCRIPTORS
+)
 
 
 def _execution_ready(agent: AgentSpec) -> bool:
@@ -25,6 +28,14 @@ def _execution_ready(agent: AgentSpec) -> bool:
         ):
             return False
         if agent.provider == "grok" and agent.runtime_profile != "xai_responses":
+            return False
+        if agent.provider == "gemini" and agent.runtime_profile != "gemini_cli":
+            return False
+        if agent.provider == "muse" and agent.runtime_profile != "muse_cli":
+            return False
+        if agent.provider == "codebuddy" and agent.runtime_profile != "codebuddy_cli":
+            return False
+        if agent.provider == "doubao" and agent.runtime_profile != "ark_coding_plan":
             return False
         return (
             agent.authentication_state in {"verified", "not_required"}
@@ -64,12 +75,24 @@ class AgentRegistry:
 
         required = set(task.required_capabilities)
         permissions = set(task.required_permissions)
-        return tuple(
+        preferred = set(task.preferred_capabilities)
+        candidates = (
             agent
             for agent in self.list()
             if agent.enabled
             and required.issubset(agent.capabilities)
             and permissions.issubset(agent.permission_profile)
+        )
+        return tuple(
+            sorted(
+                candidates,
+                key=lambda agent: (
+                    -len(preferred.intersection(agent.capabilities)),
+                    -int(agent.role == task.role),
+                    _COST_ORDER.get(agent.cost_class, 99),
+                    agent.id,
+                ),
+            )
         )
 
     def match(
@@ -271,6 +294,110 @@ def default_registry() -> AgentRegistry:
                 reasoning_ability=5,
                 privacy_level="remote-provider",
                 runtime_profile="xai_responses",
+            ),
+            AgentSpec(
+                id="gemini-worker",
+                display_name="Gemini Worker",
+                provider="gemini",
+                role="builder",
+                capabilities=(
+                    "implementation",
+                    "documentation",
+                    "gemini_execution",
+                ),
+                command_template=("gemini",),
+                cost_class="medium",
+                concurrency_limit=1,
+                permission_profile=write,
+                context_limit=200_000,
+                availability=False,
+                readiness="UNAVAILABLE",
+                workspace_mode=IsolationMode.MANAGED_WORKTREE.value,
+                model="configured-by-gemini-cli",
+                mode="native_cli",
+                tools=("files", "git", "shell"),
+                coding_ability=4,
+                reasoning_ability=4,
+                privacy_level="remote-provider",
+                runtime_profile="gemini_cli",
+            ),
+            AgentSpec(
+                id="muse-worker",
+                display_name="Muse Code",
+                provider="muse",
+                role="builder",
+                capabilities=(
+                    "implementation",
+                    "documentation",
+                    "muse_execution",
+                ),
+                command_template=("muse", "exec", "{task_file}"),
+                cost_class="high",
+                concurrency_limit=1,
+                permission_profile=write,
+                context_limit=200_000,
+                availability=False,
+                readiness="UNAVAILABLE",
+                workspace_mode=IsolationMode.MANAGED_WORKTREE.value,
+                model="muse-spark",
+                mode="native_cli",
+                tools=("files", "git", "shell"),
+                coding_ability=4,
+                reasoning_ability=4,
+                privacy_level="remote-provider",
+                runtime_profile="muse_cli",
+            ),
+            AgentSpec(
+                id="codebuddy-worker",
+                display_name="Tencent WorkBuddy / CodeBuddy",
+                provider="codebuddy",
+                role="builder",
+                capabilities=(
+                    "implementation",
+                    "documentation",
+                    "codebuddy_execution",
+                ),
+                command_template=("codebuddy", "-p", "{task_file}"),
+                cost_class="high",
+                concurrency_limit=1,
+                permission_profile=write,
+                context_limit=200_000,
+                availability=False,
+                readiness="UNAVAILABLE",
+                workspace_mode=IsolationMode.MANAGED_WORKTREE.value,
+                model="configured-by-codebuddy-cli",
+                mode="native_cli",
+                tools=("files", "git", "shell"),
+                coding_ability=4,
+                reasoning_ability=4,
+                privacy_level="remote-provider",
+                runtime_profile="codebuddy_cli",
+            ),
+            AgentSpec(
+                id="doubao-worker",
+                display_name="Doubao / Volcano Ark",
+                provider="doubao",
+                role="builder",
+                capabilities=(
+                    "implementation",
+                    "documentation",
+                    "doubao_execution",
+                ),
+                command_template=("doubao-ark",),
+                cost_class="high",
+                concurrency_limit=1,
+                permission_profile=write,
+                context_limit=256_000,
+                availability=False,
+                readiness="UNAVAILABLE",
+                workspace_mode=IsolationMode.MANAGED_WORKTREE.value,
+                model="ark-code-latest",
+                mode="ark_coding_plan",
+                tools=("files",),
+                coding_ability=4,
+                reasoning_ability=4,
+                privacy_level="remote-provider",
+                runtime_profile="ark_coding_plan",
             ),
         )
     )

@@ -124,16 +124,40 @@ def _read_chunks(
             )
         lines = []
 
+    # Pack complete paragraphs instead of flushing mid-paragraph and silently
+    # dropping the gap between the old 1,800-character flush and 1,600 cap.
+    paragraph: list[str] = []
+
+    def append_paragraph() -> None:
+        nonlocal paragraph
+        if not paragraph:
+            return
+        unit = "\n".join(paragraph)
+        if lines and len("\n".join([*lines, unit])) > 1600:
+            flush()
+        lines.append(unit)
+        paragraph = []
+        if len(unit) > 1600:
+            # An oversized paragraph stays one bounded excerpt; its tail must
+            # not become a separate, apparently complete claim.
+            flush()
+
     for line in text.splitlines():
         match = _HEADING.match(line.strip())
         if match:
+            append_paragraph()
             flush()
             heading = match.group(1)
             lines = [line]
+        elif not line.strip():
+            append_paragraph()
+            if lines:
+                lines.append("")
         else:
-            lines.append(line)
-        if sum(len(item) for item in lines) > 1800:
-            flush()
+            if re.match(r"^\s*(?:[-*+] |\d+[.)] )", line):
+                append_paragraph()
+            paragraph.append(line)
+    append_paragraph()
     flush()
     return tuple(chunks)
 

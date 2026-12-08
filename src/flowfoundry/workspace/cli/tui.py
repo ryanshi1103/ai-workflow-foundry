@@ -37,6 +37,7 @@ from ...permissions import SESSION_PERMISSION_CEILINGS
 from ..providers import (
     CLAUDE_PERMISSION_MODES,
     CODEX_PROFILES,
+    GEMINI_PERMISSION_LEVELS,
     GROK_PERMISSION_LEVELS,
     claude_config_dir,
 )
@@ -62,6 +63,7 @@ PROVIDER_CLAUDE = "c"
 PROVIDER_DEEPSEEK = "d"
 PROVIDER_CODEX = "o"
 PROVIDER_GROK = "g"
+PROVIDER_GEMINI = "m"
 PROVIDER_FLOWFOUNDRY = "flowfoundry"
 
 _PROVIDER_ORDER = [
@@ -69,6 +71,7 @@ _PROVIDER_ORDER = [
     PROVIDER_DEEPSEEK,
     PROVIDER_CODEX,
     PROVIDER_GROK,
+    PROVIDER_GEMINI,
 ]
 _AUTO_PROVIDER_ORDER = [PROVIDER_CLAUDE, PROVIDER_DEEPSEEK, PROVIDER_CODEX]
 
@@ -78,6 +81,7 @@ PROVIDER_LABELS = {
     PROVIDER_DEEPSEEK: "DeepSeek",
     PROVIDER_CODEX: "Codex",
     PROVIDER_GROK: "Grok Build",
+    PROVIDER_GEMINI: "Gemini",
 }
 
 _CLAUDE_MODE_LABELS = {
@@ -314,6 +318,7 @@ def provider_availability() -> dict[str, bool]:
         PROVIDER_DEEPSEEK: claude_ok and claude_config_dir("deepseek").is_dir(),
         PROVIDER_CODEX: launcher._find_executable("codex") is not None,
         PROVIDER_GROK: launcher._find_executable("grok") is not None,
+        PROVIDER_GEMINI: launcher._find_executable("gemini") is not None,
     }
 
 
@@ -988,6 +993,29 @@ def permission_screen(term: RawTerm, project: Path, provider: str) -> dict | Non
             "permission_level": level,
             "is_full": bool(GROK_PERMISSION_LEVELS[level]["is_full"]),
         }
+    if provider == PROVIDER_GEMINI:
+        levels = list(GEMINI_PERMISSION_LEVELS)
+        items = [
+            (
+                str(GEMINI_PERMISSION_LEVELS[level]["name"]),
+                str(GEMINI_PERMISSION_LEVELS[level]["detail"]),
+            )
+            for level in levels
+        ]
+        selected = _list_screen(
+            term,
+            title=f"{project.name} · {PROVIDER_LABELS[provider]}",
+            items=items,
+            footer="↑↓ 选择 · Enter 启动 · Tab 返回 · q 退出",
+        )
+        if not isinstance(selected, int):
+            return None
+        level = levels[selected]
+        return {
+            "provider": provider,
+            "permission_level": level,
+            "is_full": bool(GEMINI_PERMISSION_LEVELS[level]["is_full"]),
+        }
 
     if provider in (PROVIDER_CLAUDE, PROVIDER_DEEPSEEK):
         labels = _CLAUDE_MODE_LABELS
@@ -1111,6 +1139,14 @@ def _launch_cfg(provider: str, mode: str | int) -> dict:
             "permission_level": level,
             "is_full": profile["is_full"],
         }
+    if provider == PROVIDER_GEMINI:
+        level = int(mode)
+        profile = GEMINI_PERMISSION_LEVELS[level]
+        return {
+            "provider": provider,
+            "permission_level": level,
+            "is_full": bool(profile["is_full"]),
+        }
     if provider == PROVIDER_CODEX:
         profile = CODEX_PROFILES[str(mode)]
         return {
@@ -1232,6 +1268,37 @@ def tui_main() -> int:
                     return 1
                 _record_launch(project, PROVIDER_GROK, str(level))
                 return launcher._launch_grok(project, level)
+
+            if cfg["provider"] == PROVIDER_GEMINI:
+                level = int(cfg["permission_level"])
+                if not launcher._gemini_preflight(project, level):
+                    term.enter()
+                    term.redraw(
+                        build_list_frame(
+                            title=f"{project.name} · Gemini",
+                            items=[
+                                ("Authenticated", "execution unavailable"),
+                                ("原因", "Personal OAuth tier unsupported"),
+                                ("配额", "UNKNOWN"),
+                            ],
+                            selected=0,
+                            term_size=shutil.get_terminal_size((80, 24)),
+                            footer="任意键返回 · q 退出",
+                            colors=colors_enabled(),
+                            warn_indexes=frozenset({0, 1}),
+                        )
+                    )
+                    key = term.read_key()
+                    if key in {"q", "eof"}:
+                        return 0
+                    continue
+                if cfg["is_full"] and not launcher._confirm_remote(
+                    str(GEMINI_PERMISSION_LEVELS[level]["name"])
+                ):
+                    term.enter()
+                    continue
+                _record_launch(project, PROVIDER_GEMINI, str(level))
+                return launcher._launch_gemini(project, level)
 
             provider_name = (
                 "deepseek" if cfg["provider"] == PROVIDER_DEEPSEEK else "claude"

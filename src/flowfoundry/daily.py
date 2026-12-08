@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 
+from .core import TaskKind, assess_authority, select_path
 from .permissions import SESSION_PERMISSION_CEILINGS, session_permission
 
 
@@ -56,6 +58,7 @@ def ensure_project_state(root: Path) -> None:
 
 
 def _is_question(text: str) -> bool:
+    """Return whether the input has question form, independent of dispatch."""
     lowered = text.casefold().strip()
     return (
         "?" in text
@@ -65,10 +68,34 @@ def _is_question(text: str) -> bool:
     )
 
 
+def _is_repository_read_task(text: str) -> bool:
+    """Recognize explicit artifact-reading work that needs a repository Worker."""
+    lowered = text.casefold()
+    read_action = bool(re.search(r"\b(?:read|inspect|audit|review)\b", lowered)) or any(
+        marker in text for marker in ("读一下", "读取", "看看", "检查", "审查")
+    )
+    project_artifact = bool(
+        re.search(r"\b(?:readme|code|files?|repository|repo|architecture)\b", lowered)
+    ) or any(marker in text for marker in ("代码", "文件", "仓库", "架构"))
+    return read_action and project_artifact
+
+
+def _should_ask_project(text: str) -> bool:
+    """Use bounded project retrieval only for local informational questions."""
+    if not _is_question(text):
+        return False
+    selection = select_path(text)
+    if selection.task_kind != TaskKind.GENERAL:
+        return False
+    if assess_authority(text).human_required or _is_repository_read_task(text):
+        return False
+    return True
+
+
 def _dispatch(root: Path, text: str) -> int:
     from .cli import main as flowfoundry_main
 
-    args = ["ask" if _is_question(text) else "do", text, "--workspace", str(root)]
+    args = ["ask" if _should_ask_project(text) else "do", text, "--workspace", str(root)]
     return flowfoundry_main(args)
 
 
@@ -193,7 +220,7 @@ def run(
             text = "继续上次的任务"
         else:
             resume = None
-        if _is_question(text):
+        if _should_ask_project(text):
             code = _dispatch(project, text)
         else:
             from .cli import main as flowfoundry_main

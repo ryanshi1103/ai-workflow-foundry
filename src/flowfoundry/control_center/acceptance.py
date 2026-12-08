@@ -80,7 +80,7 @@ def _wait_for_status(
             if (
                 status == 200
                 and not payload.get("collecting")
-                and {"openai", "anthropic", "xai", "google"} <= providers
+                and {"openai", "anthropic", "deepseek", "xai", "google"} <= providers
             ):
                 return status, payload
         except (OSError, TimeoutError, ValueError, json.JSONDecodeError):
@@ -99,6 +99,7 @@ def _assert_single_page(body: bytes) -> None:
         "帮助与数据口径",
         "Noto Sans CJK SC",
         "chartSvg",
+        "DeepSeek",
     )
     missing = [label for label in required if label not in page]
     banned = ('href="/overview"', 'href="/providers"', 'href="/live"', 'href="/radar"')

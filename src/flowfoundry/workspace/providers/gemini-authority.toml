@@ -1,0 +1,86 @@
+# FlowFoundry Founder-authority boundary for official Gemini CLI launches.
+# Admin-tier rules override yolo/auto-edit defaults.  Interactive direct
+# sessions ask the Founder; non-interactive Worker/Specialist runs deny because
+# Gemini CLI treats ask_user as deny in headless mode.
+
+[[rule]]
+toolName = "run_shell_command"
+commandPrefix = [
+  "git push",
+  "gh release",
+  "npm publish",
+  "pnpm publish",
+  "yarn npm publish",
+  "twine upload",
+  "docker push",
+  "podman push",
+  "kubectl apply",
+  "kubectl delete",
+  "helm install",
+  "helm upgrade",
+  "helm uninstall",
+  "terraform apply",
+  "terraform destroy",
+  "gcloud services enable",
+  "gcloud auth",
+  "gh auth",
+  "npm login",
+  "vercel",
+  "netlify deploy",
+  "firebase deploy",
+  "fly deploy",
+  "railway up",
+  "wrangler deploy",
+  "sam deploy",
+  "serverless deploy",
+]
+decision = "ask_user"
+priority = 900
+denyMessage = "FlowFoundry requires explicit Founder authority for external, production, paid, release, deployment, or credential actions."
+
+[[rule]]
+toolName = "run_shell_command"
+commandPrefix = ["rm -rf", "git reset --hard", "git clean -fd"]
+decision = "ask_user"
+priority = 900
+denyMessage = "FlowFoundry requires explicit Founder confirmation for large destructive local actions."
+
+[[rule]]
+toolName = "run_shell_command"
+commandPrefix = [
+  "rm -fr",
+  "rm -r -f",
+  "rm -f -r",
+  "sudo rm -rf",
+  "sudo rm -fr",
+  "/bin/rm -rf",
+  "/bin/rm -fr",
+  "/usr/bin/rm -rf",
+  "/usr/bin/rm -fr",
+]
+decision = "ask_user"
+priority = 950
+denyMessage = "FlowFoundry requires explicit Founder confirmation for recursive forced deletion."
+
+[[rule]]
+toolName = "run_shell_command"
+commandPrefix = [
+  "sudo ",
+  "cp ",
+  "mv ",
+  "install ",
+  "chmod ",
+  "chown ",
+  "./core/workspace-manager/scripts/deploy.sh",
+  "bash core/workspace-manager/scripts/deploy.sh",
+]
+decision = "ask_user"
+priority = 950
+denyMessage = "FlowFoundry conservatively requires explicit Founder confirmation for commands that can mutate protected user or system paths."
+
+[[rule]]
+toolName = "*"
+mcpName = "*"
+decision = "ask_user"
+priority = 850
+denyMessage = "FlowFoundry requires Founder confirmation for external MCP actions."

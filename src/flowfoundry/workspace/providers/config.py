@@ -100,11 +100,62 @@ GROK_PERMISSION_LEVELS = {
     },
 }
 
+# Gemini CLI 0.62.0 values observed from the installed official CLI.  Runtime
+# enforcement remains UNVERIFIED_RUNTIME for this host because the authenticated
+# personal OAuth tier is rejected before a model turn can exercise tools.
+# The supplemental admin policy remains active even in yolo mode and preserves
+# FlowFoundry's independent human-authority boundary.
+GEMINI_PERMISSION_LEVELS = {
+    1: {
+        "name": "只读规划",
+        "detail": "plan · sandbox · UNVERIFIED_RUNTIME",
+        "args": ("--approval-mode", "plan", "--sandbox"),
+        "approval_mode": "plan",
+        "sandbox": "requested",
+        "runtime_verification": "UNVERIFIED_RUNTIME",
+        "is_full": False,
+    },
+    2: {
+        "name": "项目内自动修改",
+        "detail": "auto_edit · sandbox · UNVERIFIED_RUNTIME",
+        "args": ("--approval-mode", "auto_edit", "--sandbox"),
+        "approval_mode": "auto_edit",
+        "sandbox": "requested",
+        "runtime_verification": "UNVERIFIED_RUNTIME",
+        "is_full": False,
+    },
+    3: {
+        "name": "手动确认",
+        "detail": "default · sandbox · UNVERIFIED_RUNTIME",
+        "args": ("--approval-mode", "default", "--sandbox"),
+        "approval_mode": "default",
+        "sandbox": "requested",
+        "runtime_verification": "UNVERIFIED_RUNTIME",
+        "is_full": False,
+    },
+    4: {
+        "name": "完全访问",
+        "detail": "yolo · authority policy · UNVERIFIED_RUNTIME",
+        "args": ("--approval-mode", "yolo"),
+        "approval_mode": "yolo",
+        "sandbox": "not_requested",
+        "runtime_verification": "UNVERIFIED_RUNTIME",
+        "is_full": True,
+    },
+}
+
+
+def gemini_authority_policy() -> Path:
+    """Return the packaged Founder-authority policy used for every launch."""
+
+    return Path(__file__).with_name("gemini-authority.toml")
+
 PROVIDER_NAMES = {
     "c": "Claude (Anthropic 原生)",
     "d": "DeepSeek V4 Pro",
     "o": "OpenAI Codex (GPT-5.6 Sol)",
     "g": "Grok Build (官方 CLI)",
+    "m": "Gemini (官方 CLI)",
 }
 
 CLAUDE_NATIVE_PROFILE = "claude_native"

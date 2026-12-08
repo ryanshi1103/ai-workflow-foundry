@@ -30,6 +30,7 @@ from flowfoundry.control_center.collectors.codex import (
     read_app_server_rate_limits,
     collect_codex,
 )
+from flowfoundry.control_center.collectors.deepseek import collect_deepseek
 from flowfoundry.control_center.collectors.grok import collect_grok, parse_usage_file
 from flowfoundry.control_center.collectors.live_work import collect_live_work
 from flowfoundry.control_center.collectors.radar import parse_atom, parse_grok_changelog, parse_models_dev_headers
@@ -135,6 +136,44 @@ class ControlCenterTests(unittest.TestCase):
             self.assertEqual(obs.quality, Quality.UNKNOWN.value)
             self.assertEqual(obs.payload["windows"][0]["remaining_percent"], None)
 
+    def test_deepseek_uses_isolated_profile_and_keeps_quota_unknown(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            project = home / ".claude-deepseek" / "projects" / "demo"
+            project.mkdir(parents=True)
+            (project / "session.jsonl").write_text(
+                json.dumps(
+                    {
+                        "message": {
+                            "usage": {"input_tokens": 17, "output_tokens": 5}
+                        }
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            captured: dict[str, str] = {}
+
+            def auth_status(_binary: str, environment: dict[str, str]) -> tuple[int, str, str]:
+                captured["profile"] = environment["CLAUDE_CONFIG_DIR"]
+                return 0, json.dumps({"loggedIn": True, "authMethod": "api_key_helper"}), ""
+
+            obs = collect_deepseek(
+                now=NOW,
+                home=home,
+                which=lambda _: "/usr/bin/claude",
+                run_auth=auth_status,
+            )
+            self.assertEqual(obs.provider, "deepseek")
+            self.assertEqual(obs.failure_state, FailureState.AVAILABLE.value)
+            self.assertEqual(obs.quality, Quality.EXACT_LOCAL.value)
+            self.assertEqual(Path(captured["profile"]), home / ".claude-deepseek")
+            self.assertEqual(obs.payload["local_tokens"]["input_tokens"], 17)
+            self.assertIsNone(obs.payload["windows"][0]["remaining_percent"])
+            self.assertIsNone(obs.payload["windows"][0]["resets_at"])
+            self.assertEqual(obs.payload["remaining_quota"], Quality.UNKNOWN.value)
+            self.assertEqual(obs.payload["reset"], Quality.UNKNOWN.value)
+
     def test_grok_usage_and_unknown_weekly(self) -> None:
         parsed = parse_usage_file({"session": {"inputTokens": 11, "outputTokens": 7, "totalTokens": 18}})
         self.assertEqual(parsed["input_tokens"], 11)
@@ -151,6 +190,13 @@ class ControlCenterTests(unittest.TestCase):
             self.assertEqual(obs.payload["windows"][0]["id"], "weekly")
             self.assertIsNone(obs.payload["windows"][0]["remaining_percent"])
             self.assertEqual(obs.payload["weekly_remaining"], Quality.UNKNOWN.value)
+            self.assertFalse(obs.payload["authenticated"])
+            self.assertEqual(obs.payload["request_capability"], "unavailable")
+            (home / ".grok" / "auth.json").write_text("{}", encoding="utf-8")
+            signed_in = collect_grok(now=NOW, home=home, which=lambda _: "/usr/bin/grok")
+            self.assertTrue(signed_in.payload["authenticated"])
+            self.assertEqual(signed_in.payload["request_capability"], "available")
+            self.assertIsNone(signed_in.payload["windows"][0]["remaining_percent"])
             missing = collect_grok(now=NOW, home=home, which=lambda _: None)
             self.assertEqual(missing.quality, Quality.UNKNOWN.value)
 
@@ -159,6 +205,12 @@ class ControlCenterTests(unittest.TestCase):
             home = Path(directory)
             (home / ".codex").mkdir()
             collect_claude(now=NOW, home=home, which=lambda _: "/usr/bin/claude")
+            collect_deepseek(
+                now=NOW,
+                home=home,
+                which=lambda _: "/usr/bin/claude",
+                run_auth=lambda *_: (1, "", "unavailable"),
+            )
             collect_grok(now=NOW, home=home, which=lambda _: "/usr/bin/grok")
             self.assertFalse((home / ".claude" / ".credentials.json").exists())
             self.assertFalse((home / ".codex" / "auth.json").exists())
@@ -168,7 +220,7 @@ class ControlCenterTests(unittest.TestCase):
         with self.assertRaises(LoopbackError):
             assert_loopback("0.0.0.0")
         with self.assertRaises(LoopbackError):
-            serve_control_center(root=Path("."), host="192.0.2.9", port=9)
+            serve_control_center(root=Path("."), host="192.168.1.9", port=9)
         fake = {
             "generated_at": "2026-09-30T12:00:00+00:00",
             "overview": [],
@@ -205,6 +257,10 @@ class ControlCenterTests(unittest.TestCase):
             self.assertIn("帮助与数据口径", page)
             self.assertIn("Noto Sans CJK SC", page)
             self.assertIn("chartSvg", page)
+            self.assertIn("DeepSeek", page)
+            self.assertIn('id:"deepseek",name:"DeepSeek"', page)
+            self.assertIn("total=cards.length", page)
+            self.assertNotIn("cards.length||4", page)
             self.assertIn("Theil–Sen", page)
             self.assertIn("UNKNOWN 表示没有可信观测", page)
             self.assertNotIn('href="/overview"', page)
@@ -259,6 +315,16 @@ class ControlCenterTests(unittest.TestCase):
             collectors={
                 "codex": lambda now: parse_rate_limits(CODEX_PAYLOAD, now=now),
                 "claude": lambda now, home: collect_claude(now=now, home=home, which=lambda _: "/bin/claude"),
+                "deepseek": lambda now, home: collect_deepseek(
+                    now=now,
+                    home=home,
+                    which=lambda _: "/bin/claude",
+                    run_auth=lambda *_: (
+                        0,
+                        json.dumps({"loggedIn": True, "authMethod": "api_key_helper"}),
+                        "",
+                    ),
+                ),
                 "grok": lambda now, home: collect_grok(now=now, home=home, which=lambda _: None),
                 "gemini": lambda now, home: Observation.unknown(
                     kind="health",
@@ -272,10 +338,17 @@ class ControlCenterTests(unittest.TestCase):
             },
         )
         self.assertEqual(snapshot["overview"][0]["quality"], Quality.EXACT_OFFICIAL.value)
+        self.assertEqual(
+            [item["provider"] for item in snapshot["overview"]],
+            ["openai", "anthropic", "deepseek", "xai", "google", "muse", "codebuddy", "doubao"],
+        )
         claude = snapshot["overview"][1]
         self.assertEqual(claude["windows"][0]["remaining_percent"], None)
         self.assertEqual(claude["quality"], Quality.UNKNOWN.value)
         self.assertNotIn("offline", json.dumps(snapshot))
+        deepseek = snapshot["overview"][2]
+        self.assertEqual(deepseek["display_name"], "DeepSeek")
+        self.assertIsNone(deepseek["windows"][0]["remaining_percent"])
 
     def test_stale_data_relabeling(self) -> None:
         obs = parse_rate_limits(CODEX_PAYLOAD, now=NOW - timedelta(hours=2))
@@ -360,6 +433,29 @@ class ControlCenterTests(unittest.TestCase):
             self.assertEqual(obs.payload["run_state"], "RUNNING")
             self.assertEqual(obs.payload["operation"], "FlowFoundry task state: RUNNING")
             self.assertEqual(obs.payload["events"][0]["kind"], "state_transition")
+
+    def test_live_work_recognizes_deepseek_worker_and_specialist(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            run = root / ".flowfoundry" / "do" / "goal-20260930-deepseek"
+            run.mkdir(parents=True)
+            (run / "result.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 4,
+                        "run_id": "goal-20260930-deepseek",
+                        "goal": "review collector",
+                        "responsible_agent": "deepseek-reviewer",
+                        "specialist": "deepseek",
+                        "status": "PASS",
+                        "execution_status": "completed",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            obs = collect_live_work(now=NOW, root=root)
+            self.assertEqual(obs.payload["responsible_worker"], "DeepSeek")
+            self.assertEqual(obs.payload["specialist"], "DeepSeek")
 
     def test_radar_feed_parsing(self) -> None:
         items = parse_atom(ATOM, source="https://github.com/openai/codex/releases.atom", provider="openai", now=NOW)
@@ -478,9 +574,9 @@ class ControlCenterTests(unittest.TestCase):
             self.assertEqual(cycle["health"]["status"], 200)
             self.assertEqual(cycle["responses"]["/"], 200)
             self.assertEqual(cycle["responses"]["/api/status"], 200)
-            self.assertEqual(cycle["responses"]["provider_cards"], 4)
-            self.assertGreaterEqual(cycle["responses"]["analytics_series"], 4)
-            self.assertGreaterEqual(cycle["responses"]["history_rows"], 4)
+            self.assertEqual(cycle["responses"]["provider_cards"], 8)
+            self.assertGreaterEqual(cycle["responses"]["analytics_series"], 5)
+            self.assertGreaterEqual(cycle["responses"]["history_rows"], 5)
             self.assertTrue(cycle["cleanup"]["pid_gone"])
             self.assertTrue(cycle["cleanup"]["process_group_gone"])
             self.assertTrue(cycle["cleanup"]["port_released"])
